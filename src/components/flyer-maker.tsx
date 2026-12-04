@@ -1,6 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 // Template is 1080 x 1350. The photo window sits inside these bounds.
 const TEMPLATE_SRC = "/flyers/template.png";
@@ -56,6 +62,21 @@ function clampView(photo: Photo, v: View): View {
   };
 }
 
+const noop = () => () => {};
+let shareSupport: boolean | undefined;
+// True on phones that can send an image straight to WhatsApp etc.
+function canShareFiles() {
+  if (shareSupport === undefined) {
+    try {
+      const probe = new File([new Blob()], "x.jpg", { type: "image/jpeg" });
+      shareSupport = !!navigator.canShare?.({ files: [probe] });
+    } catch {
+      shareSupport = false;
+    }
+  }
+  return shareSupport;
+}
+
 export default function FlyerMaker() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [template, setTemplate] = useState<HTMLImageElement | null>(null);
@@ -64,7 +85,7 @@ export default function FlyerMaker() {
   const [view, setView] = useState<View>({ zoom: 1, x: 0, y: 0 });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [canShare, setCanShare] = useState(false);
+  const canShare = useSyncExternalStore(noop, canShareFiles, () => false);
 
   // Active pointers (1 = drag, 2 = pinch). Values are read synchronously.
   const pointers = useRef(new Map<number, { x: number; y: number }>());
@@ -72,12 +93,6 @@ export default function FlyerMaker() {
 
   useEffect(() => {
     loadImage(TEMPLATE_SRC).then(setTemplate, () => setTemplateMissing(true));
-    try {
-      const probe = new File([new Blob()], "x.png", { type: "image/png" });
-      setCanShare(!!navigator.canShare?.({ files: [probe] }));
-    } catch {
-      setCanShare(false);
-    }
   }, []);
 
   useEffect(() => {
