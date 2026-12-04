@@ -1,80 +1,226 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 // Template is 1080 x 1350. The photo window sits inside these bounds.
 const TEMPLATE_SRC = "/flyers/template.png";
 const W = 1080;
 const H = 1350;
 const FRAME = { x: 295, y: 195, w: 482, h: 443 };
+// Phone photos can be 50MP+. Shrink them so mobile browsers don't choke.
+const MAX_PHOTO_SIDE = 1600;
+const MAX_ZOOM = 4;
+
+type Photo = HTMLCanvasElement;
+type View = { zoom: number; x: number; y: number };
 
 function loadImage(src: string) {
   return new Promise<HTMLImageElement>((resolve, reject) => {
     const img = new Image();
     img.onload = () => resolve(img);
-    img.onerror = reject;
+    img.onerror = () => reject(new Error("Could not read that image"));
     img.src = src;
   });
+}
+
+async function prepPhoto(file: File): Promise<Photo> {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await loadImage(url);
+    const scale = Math.min(1, MAX_PHOTO_SIDE / Math.max(img.width, img.height));
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, Math.round(img.width * scale));
+    c.height = Math.max(1, Math.round(img.height * scale));
+    const ctx = c.getContext("2d");
+    if (!ctx) throw new Error("Canvas not supported");
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(img, 0, 0, c.width, c.height);
+    return c;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+// Keep the photo covering the whole frame — no empty gaps at the edges.
+function clampView(photo: Photo, v: View): View {
+  const zoom = Math.min(MAX_ZOOM, Math.max(1, v.zoom));
+  const base = Math.max(FRAME.w / photo.width, FRAME.h / photo.height);
+  const dw = photo.width * base * zoom;
+  const dh = photo.height * base * zoom;
+  const maxX = (dw - FRAME.w) / 2;
+  const maxY = (dh - FRAME.h) / 2;
+  return {
+    zoom,
+    x: Math.min(maxX, Math.max(-maxX, v.x)),
+    y: Math.min(maxY, Math.max(-maxY, v.y)),
+  };
 }
 
 export default function FlyerMaker() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [template, setTemplate] = useState<HTMLImageElement | null>(null);
   const [templateMissing, setTemplateMissing] = useState(false);
-  const [photo, setPhoto] = useState<HTMLImageElement | null>(null);
-  const [zoom, setZoom] = useState(1);
-  const [offset, setOffset] = useState({ x: 0, y: 0 });
-  const drag = useRef<{ x: number; y: number } | null>(null);
+  const [photo, setPhoto] = useState<Photo | null>(null);
+  const [view, setView] = useState<View>({ zoom: 1, x: 0, y: 0 });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [canShare, setCanShare] = useState(false);
+
+  // Active pointers (1 = drag, 2 = pinch). Values are read synchronously.
+  const pointers = useRef(new Map<number, { x: number; y: number }>());
+  const gesture = useRef<{ dist: number } | null>(null);
 
   useEffect(() => {
     loadImage(TEMPLATE_SRC).then(setTemplate, () => setTemplateMissing(true));
+    try {
+      const probe = new File([new Blob()], "x.png", { type: "image/png" });
+      setCanShare(!!navigator.canShare?.({ files: [probe] }));
+    } catch {
+      setCanShare(false);
+    }
   }, []);
 
   useEffect(() => {
     const ctx = canvasRef.current?.getContext("2d");
     if (!ctx) return;
-    ctx.clearRect(0, 0, W, H);
-    if (template) ctx.drawImage(template, 0, 0, W, H);
-    if (!photo) return;
+    const id = requestAnimationFrame(() => {
+      ctx.clearRect(0, 0, W, H);
+      if (template) ctx.drawImage(template, 0, 0, W, H);
+      if (!photo) return;
 
-    // Cover-fit the photo into the frame, then apply zoom + pan.
-    const scale =
-      Math.max(FRAME.w / photo.width, FRAME.h / photo.height) * zoom;
-    const dw = photo.width * scale;
-    const dh = photo.height * scale;
-    const dx = FRAME.x + (FRAME.w - dw) / 2 + offset.x;
-    const dy = FRAME.y + (FRAME.h - dh) / 2 + offset.y;
+      const base = Math.max(FRAME.w / photo.width, FRAME.h / photo.height);
+      const dw = photo.width * base * view.zoom;
+      const dh = photo.height * base * view.zoom;
+      const dx = FRAME.x + (FRAME.w - dw) / 2 + view.x;
+      const dy = FRAME.y + (FRAME.h - dh) / 2 + view.y;
 
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(FRAME.x, FRAME.y, FRAME.w, FRAME.h);
-    ctx.clip();
-    ctx.drawImage(photo, dx, dy, dw, dh);
-    ctx.restore();
-  }, [template, photo, zoom, offset]);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(FRAME.x, FRAME.y, FRAME.w, FRAME.h);
+      ctx.clip();
+      ctx.drawImage(photo, dx, dy, dw, dh);
+      ctx.restore();
+    });
+    return () => cancelAnimationFrame(id);
+  }, [template, photo, view]);
 
-  async function onFile(file?: File) {
+  const update = useCallback(
+    (fn: (v: View) => View) => {
+      if (!photo) return;
+      setView((v) => clampView(photo, fn(v)));
+    },
+    [photo],
+  );
+
+  async function onFile(input: HTMLInputElement) {
+    const file = input.files?.[0];
+    input.value = ""; // allow picking the same file again
     if (!file) return;
-    const url = URL.createObjectURL(file);
-    setPhoto(await loadImage(url));
-    setZoom(1);
-    setOffset({ x: 0, y: 0 });
+    setBusy(true);
+    setError(null);
+    try {
+      const p = await prepPhoto(file);
+      setPhoto(p);
+      setView({ zoom: 1, x: 0, y: 0 });
+    } catch {
+      setError(
+        "Couldn't open that photo. Try a JPG or PNG (or take a screenshot of it).",
+      );
+    } finally {
+      setBusy(false);
+    }
   }
 
-  function toCanvasUnits(e: React.PointerEvent<HTMLCanvasElement>) {
-    const rect = e.currentTarget.getBoundingClientRect();
-    return { x: (e.clientX * W) / rect.width, y: (e.clientY * H) / rect.height };
+  // Convert screen pixels to canvas pixels.
+  function ratio() {
+    const rect = canvasRef.current!.getBoundingClientRect();
+    return W / rect.width;
   }
 
-  function download() {
-    canvasRef.current?.toBlob((blob) => {
-      if (!blob) return;
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = "palm-city-concert-2026.png";
-      a.click();
-    }, "image/png");
+  function onPointerDown(e: React.PointerEvent<HTMLCanvasElement>) {
+    if (!photo) return;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // some browsers refuse capture; dragging still works without it
+    }
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.current.size === 2) {
+      const [a, b] = [...pointers.current.values()];
+      gesture.current = { dist: Math.hypot(a.x - b.x, a.y - b.y) };
+    }
   }
+
+  function onPointerMove(e: React.PointerEvent<HTMLCanvasElement>) {
+    const prev = pointers.current.get(e.pointerId);
+    if (!prev) return;
+    const next = { x: e.clientX, y: e.clientY };
+    pointers.current.set(e.pointerId, next);
+    const r = ratio();
+
+    if (pointers.current.size === 1) {
+      const dx = (next.x - prev.x) * r;
+      const dy = (next.y - prev.y) * r;
+      update((v) => ({ ...v, x: v.x + dx, y: v.y + dy }));
+    } else if (pointers.current.size === 2 && gesture.current) {
+      const [a, b] = [...pointers.current.values()];
+      const dist = Math.hypot(a.x - b.x, a.y - b.y);
+      const factor = dist / gesture.current.dist;
+      gesture.current = { dist };
+      update((v) => ({ ...v, zoom: v.zoom * factor }));
+    }
+  }
+
+  function onPointerEnd(e: React.PointerEvent<HTMLCanvasElement>) {
+    pointers.current.delete(e.pointerId);
+    if (pointers.current.size < 2) gesture.current = null;
+  }
+
+  function onWheel(e: React.WheelEvent<HTMLCanvasElement>) {
+    if (!photo) return;
+    const factor = e.deltaY < 0 ? 1.08 : 1 / 1.08;
+    update((v) => ({ ...v, zoom: v.zoom * factor }));
+  }
+
+  function getBlob() {
+    return new Promise<Blob | null>((resolve) => {
+      const canvas = canvasRef.current;
+      if (!canvas) return resolve(null);
+      canvas.toBlob(resolve, "image/jpeg", 0.92);
+    });
+  }
+
+  async function download() {
+    const blob = await getBlob();
+    if (!blob) return;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "palm-city-concert-2026.jpg";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  async function share() {
+    const blob = await getBlob();
+    if (!blob) return;
+    const file = new File([blob], "palm-city-concert-2026.jpg", {
+      type: "image/jpeg",
+    });
+    try {
+      await navigator.share({
+        files: [file],
+        text: "I'll be at the Palm City Concert 2026! Make yours: https://palmcity-one.vercel.app",
+      });
+    } catch {
+      // user cancelled the share sheet
+    }
+  }
+
+  const btn =
+    "rounded-[5px] px-4 py-3 text-base font-extrabold uppercase tracking-wide transition-colors disabled:opacity-40";
 
   return (
     <div className="flex w-full flex-col items-center gap-6 lg:flex-row lg:items-start lg:justify-center lg:gap-12">
@@ -83,25 +229,14 @@ export default function FlyerMaker() {
           ref={canvasRef}
           width={W}
           height={H}
-          className={`w-full rounded-[5px] bg-neutral-900 shadow-2xl ${
+          className={`block w-full select-none rounded-[5px] bg-neutral-900 shadow-2xl ${
             photo ? "cursor-grab touch-none active:cursor-grabbing" : ""
           }`}
-          onPointerDown={(e) => {
-            if (!photo) return;
-            e.currentTarget.setPointerCapture(e.pointerId);
-            drag.current = toCanvasUnits(e);
-          }}
-          onPointerMove={(e) => {
-            if (!drag.current) return;
-            const p = toCanvasUnits(e);
-            setOffset((o) => ({
-              x: o.x + p.x - drag.current!.x,
-              y: o.y + p.y - drag.current!.y,
-            }));
-            drag.current = p;
-          }}
-          onPointerUp={() => (drag.current = null)}
-          onPointerCancel={() => (drag.current = null)}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={onPointerEnd}
+          onPointerCancel={onPointerEnd}
+          onWheel={onWheel}
         />
         {templateMissing && (
           <p className="mt-3 text-sm text-red-400">
@@ -111,42 +246,87 @@ export default function FlyerMaker() {
       </div>
 
       <div className="flex w-full max-w-[480px] flex-col gap-5 lg:max-w-sm lg:pt-8">
-        <label className="flex cursor-pointer items-center justify-center rounded-[5px] bg-yellow-400 px-6 py-4 text-lg font-extrabold uppercase tracking-wide text-black transition-colors hover:bg-yellow-300">
-          {photo ? "Change photo" : "Upload your photo"}
+        <label
+          className={`flex cursor-pointer items-center justify-center rounded-[5px] bg-yellow-400 px-6 py-4 text-lg font-extrabold uppercase tracking-wide text-black transition-colors hover:bg-yellow-300 ${
+            busy ? "pointer-events-none opacity-60" : ""
+          }`}
+        >
+          {busy ? "Loading photo…" : photo ? "Change photo" : "Upload your photo"}
           <input
             type="file"
             accept="image/*"
             className="hidden"
-            onChange={(e) => onFile(e.target.files?.[0])}
+            onChange={(e) => onFile(e.currentTarget)}
           />
         </label>
 
+        {error && <p className="text-sm text-red-400">{error}</p>}
+
         {photo && (
           <>
-            <div className="flex flex-col gap-2">
-              <span className="text-sm font-semibold uppercase tracking-wide text-neutral-400">
-                Zoom
-              </span>
-              <input
-                type="range"
-                min={1}
-                max={3}
-                step={0.01}
-                value={zoom}
-                onChange={(e) => setZoom(Number(e.target.value))}
-                className="accent-yellow-400"
-              />
-              <span className="text-sm text-neutral-500">
-                Drag the photo on the flyer to position it.
-              </span>
+            <div className="flex flex-col gap-3">
+              <p className="text-sm text-neutral-400">
+                Drag the photo on the flyer to move it. Pinch or use the
+                buttons to zoom.
+              </p>
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  aria-label="Zoom out"
+                  onClick={() => update((v) => ({ ...v, zoom: v.zoom / 1.15 }))}
+                  disabled={view.zoom <= 1}
+                  className={`${btn} w-14 bg-neutral-800 text-2xl leading-none text-white hover:bg-neutral-700`}
+                >
+                  −
+                </button>
+                <input
+                  type="range"
+                  aria-label="Zoom"
+                  min={1}
+                  max={MAX_ZOOM}
+                  step={0.01}
+                  value={view.zoom}
+                  onChange={(e) => {
+                    const zoom = Number(e.target.value);
+                    update((v) => ({ ...v, zoom }));
+                  }}
+                  className="h-2 flex-1 accent-yellow-400"
+                />
+                <button
+                  type="button"
+                  aria-label="Zoom in"
+                  onClick={() => update((v) => ({ ...v, zoom: v.zoom * 1.15 }))}
+                  disabled={view.zoom >= MAX_ZOOM}
+                  className={`${btn} w-14 bg-neutral-800 text-2xl leading-none text-white hover:bg-neutral-700`}
+                >
+                  +
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setView({ zoom: 1, x: 0, y: 0 })}
+                className="self-start text-sm font-semibold uppercase tracking-wide text-neutral-400 underline underline-offset-4 hover:text-white"
+              >
+                Reset position
+              </button>
             </div>
 
             <button
+              type="button"
               onClick={download}
-              className="rounded-[5px] bg-red-600 px-6 py-4 text-lg font-extrabold uppercase tracking-wide text-white transition-colors hover:bg-red-500"
+              className={`${btn} bg-red-600 py-4 text-lg text-white hover:bg-red-500`}
             >
               Download flyer
             </button>
+            {canShare && (
+              <button
+                type="button"
+                onClick={share}
+                className={`${btn} bg-green-600 py-4 text-lg text-white hover:bg-green-500`}
+              >
+                Share to WhatsApp / Status
+              </button>
+            )}
           </>
         )}
       </div>
