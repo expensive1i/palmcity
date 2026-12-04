@@ -1,12 +1,6 @@
 "use client";
 
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 // Template is 1080 x 1350. The photo window sits inside these bounds.
 const TEMPLATE_SRC = "/flyers/template.png";
@@ -62,20 +56,9 @@ function clampView(photo: Photo, v: View): View {
   };
 }
 
-const noop = () => () => {};
-let shareSupport: boolean | undefined;
-// True on phones that can send an image straight to WhatsApp etc.
-function canShareFiles() {
-  if (shareSupport === undefined) {
-    try {
-      const probe = new File([new Blob()], "x.jpg", { type: "image/jpeg" });
-      shareSupport = !!navigator.canShare?.({ files: [probe] });
-    } catch {
-      shareSupport = false;
-    }
-  }
-  return shareSupport;
-}
+const FILE_NAME = "palm-city-concert-2026.jpg";
+const SAVED_NOTICE =
+  "Flyer saved to your device. Open WhatsApp → Status → pick it from your gallery.";
 
 export default function FlyerMaker() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -85,7 +68,8 @@ export default function FlyerMaker() {
   const [view, setView] = useState<View>({ zoom: 1, x: 0, y: 0 });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const canShare = useSyncExternalStore(noop, canShareFiles, () => false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const fileRef = useRef<File | null>(null);
 
   // Active pointers (1 = drag, 2 = pinch). Values are read synchronously.
   const pointers = useRef(new Map<number, { x: number; y: number }>());
@@ -117,6 +101,29 @@ export default function FlyerMaker() {
       ctx.restore();
     });
     return () => cancelAnimationFrame(id);
+  }, [template, photo, view]);
+
+  // Keep a ready-to-share file of the current flyer (built once edits pause).
+  useEffect(() => {
+    fileRef.current = null;
+    if (!photo || !template) return;
+    let cancelled = false;
+    const t = setTimeout(() => {
+      canvasRef.current?.toBlob(
+        (blob) => {
+          if (blob && !cancelled)
+            fileRef.current = new File([blob], FILE_NAME, {
+              type: "image/jpeg",
+            });
+        },
+        "image/jpeg",
+        0.92,
+      );
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(t);
+    };
   }, [template, photo, view]);
 
   const update = useCallback(
@@ -211,7 +218,7 @@ export default function FlyerMaker() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "palm-city-concert-2026.jpg";
+    a.download = FILE_NAME;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -219,19 +226,32 @@ export default function FlyerMaker() {
   }
 
   async function share() {
-    const blob = await getBlob();
-    if (!blob) return;
-    const file = new File([blob], "palm-city-concert-2026.jpg", {
-      type: "image/jpeg",
-    });
-    try {
-      await navigator.share({
-        files: [file],
-        text: "I'll be at the Palm City Concert 2026! Make yours: https://palmcity-one.vercel.app",
-      });
-    } catch {
-      // user cancelled the share sheet
+    setNotice(null);
+    // Use the pre-built file so the share sheet opens straight from the tap
+    // (iPhone blocks it if we wait to generate the image first).
+    let file = fileRef.current;
+    if (!file) {
+      const blob = await getBlob();
+      if (!blob) return;
+      file = new File([blob], FILE_NAME, { type: "image/jpeg" });
     }
+
+    if (navigator.canShare?.({ files: [file] })) {
+      try {
+        // Image only, so WhatsApp posts the flyer itself (great for Status).
+        await navigator.share({ files: [file] });
+      } catch (err) {
+        if ((err as Error)?.name !== "AbortError") {
+          await download();
+          setNotice(SAVED_NOTICE);
+        }
+      }
+      return;
+    }
+
+    // Browser can't share images (e.g. desktop or some in-app browsers).
+    await download();
+    setNotice(SAVED_NOTICE);
   }
 
   const btn =
@@ -328,20 +348,19 @@ export default function FlyerMaker() {
 
             <button
               type="button"
+              onClick={share}
+              className={`${btn} bg-green-600 py-4 text-lg text-white hover:bg-green-500`}
+            >
+              Share to WhatsApp Status
+            </button>
+            <button
+              type="button"
               onClick={download}
               className={`${btn} bg-red-600 py-4 text-lg text-white hover:bg-red-500`}
             >
               Download flyer
             </button>
-            {canShare && (
-              <button
-                type="button"
-                onClick={share}
-                className={`${btn} bg-green-600 py-4 text-lg text-white hover:bg-green-500`}
-              >
-                Share to WhatsApp / Status
-              </button>
-            )}
+            {notice && <p className="text-sm text-green-400">{notice}</p>}
           </>
         )}
       </div>
