@@ -60,6 +60,25 @@ const FILE_NAME = "palm-city-concert-2026.jpg";
 const SAVED_NOTICE =
   "Flyer saved to your device. Open WhatsApp → Status → pick it from your gallery.";
 
+function ShareIcon() {
+  return (
+    <svg viewBox="0 0 24 24" className="size-4" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <circle cx="18" cy="5" r="3" />
+      <circle cx="6" cy="12" r="3" />
+      <circle cx="18" cy="19" r="3" />
+      <path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4" />
+    </svg>
+  );
+}
+
+function DownloadIcon() {
+  return (
+    <svg viewBox="0 0 24 24" className="size-4" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M12 3v12m0 0-5-5m5 5 5-5M5 21h14" />
+    </svg>
+  );
+}
+
 export default function FlyerMaker() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [template, setTemplate] = useState<HTMLImageElement | null>(null);
@@ -255,7 +274,9 @@ export default function FlyerMaker() {
   }
 
   const btn =
-    "rounded-[5px] px-4 py-3 text-base font-extrabold uppercase tracking-wide transition-colors disabled:opacity-40";
+    "flex h-11 items-center justify-center gap-2 rounded-[5px] text-sm font-bold uppercase tracking-wider transition-colors";
+  const zoomBtn =
+    "flex size-8 shrink-0 items-center justify-center rounded-[5px] border border-white/15 text-lg leading-none text-white transition-colors hover:bg-white/10 disabled:opacity-30";
 
   return (
     <div className="flex w-full flex-col items-center gap-6 lg:flex-row lg:items-start lg:justify-center lg:gap-12">
@@ -280,37 +301,65 @@ export default function FlyerMaker() {
         )}
       </div>
 
-      <div className="flex w-full max-w-[480px] flex-col gap-5 lg:max-w-sm lg:pt-8">
-        <label
-          className={`flex cursor-pointer items-center justify-center rounded-[5px] bg-yellow-400 px-6 py-4 text-lg font-extrabold uppercase tracking-wide text-black transition-colors hover:bg-yellow-300 ${
-            busy ? "pointer-events-none opacity-60" : ""
-          }`}
-        >
-          {busy ? "Loading photo…" : photo ? "Change photo" : "Upload your photo"}
-          <input
-            type="file"
-            accept="image/*"
-            className="hidden"
-            onChange={(e) => onFile(e.currentTarget)}
-          />
-        </label>
+      <div className="flex w-full max-w-[480px] flex-col gap-4 lg:max-w-sm lg:pt-8">
+        {!photo && (
+          <label
+            className={`flex h-12 cursor-pointer items-center justify-center rounded-[5px] bg-yellow-400 text-sm font-extrabold uppercase tracking-wider text-black transition-colors hover:bg-yellow-300 ${
+              busy ? "pointer-events-none opacity-60" : ""
+            }`}
+          >
+            {busy ? "Loading photo…" : "Upload your photo"}
+            <input
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => onFile(e.currentTarget)}
+            />
+          </label>
+        )}
 
         {error && <p className="text-sm text-red-400">{error}</p>}
 
         {photo && (
           <>
-            <div className="flex flex-col gap-3">
-              <p className="text-sm text-neutral-400">
-                Drag the photo on the flyer to move it. Pinch or use the
-                buttons to zoom.
-              </p>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={share}
+                className={`${btn} bg-green-600 text-white hover:bg-green-500`}
+              >
+                <ShareIcon />
+                Share
+              </button>
+              <button
+                type="button"
+                onClick={download}
+                className={`${btn} border border-white/20 text-white hover:bg-white/10`}
+              >
+                <DownloadIcon />
+                Download
+              </button>
+            </div>
+            {notice && <p className="text-sm text-green-400">{notice}</p>}
+
+            <div className="flex flex-col gap-2 border-t border-white/10 pt-4">
+              <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-neutral-500">
+                <span>Drag to move · pinch to zoom</span>
+                <button
+                  type="button"
+                  onClick={() => setView({ zoom: 1, x: 0, y: 0 })}
+                  className="uppercase hover:text-white"
+                >
+                  Reset
+                </button>
+              </div>
               <div className="flex items-center gap-3">
                 <button
                   type="button"
                   aria-label="Zoom out"
                   onClick={() => update((v) => ({ ...v, zoom: v.zoom / 1.15 }))}
                   disabled={view.zoom <= 1}
-                  className={`${btn} w-14 bg-neutral-800 text-2xl leading-none text-white hover:bg-neutral-700`}
+                  className={zoomBtn}
                 >
                   −
                 </button>
@@ -332,35 +381,26 @@ export default function FlyerMaker() {
                   aria-label="Zoom in"
                   onClick={() => update((v) => ({ ...v, zoom: v.zoom * 1.15 }))}
                   disabled={view.zoom >= MAX_ZOOM}
-                  className={`${btn} w-14 bg-neutral-800 text-2xl leading-none text-white hover:bg-neutral-700`}
+                  className={zoomBtn}
                 >
                   +
                 </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setView({ zoom: 1, x: 0, y: 0 })}
-                className="self-start text-sm font-semibold uppercase tracking-wide text-neutral-400 underline underline-offset-4 hover:text-white"
-              >
-                Reset position
-              </button>
             </div>
 
-            <button
-              type="button"
-              onClick={share}
-              className={`${btn} bg-green-600 py-4 text-lg text-white hover:bg-green-500`}
+            <label
+              className={`cursor-pointer self-center text-xs font-semibold uppercase tracking-wider text-yellow-400 hover:text-yellow-300 ${
+                busy ? "pointer-events-none opacity-60" : ""
+              }`}
             >
-              Share to WhatsApp Status
-            </button>
-            <button
-              type="button"
-              onClick={download}
-              className={`${btn} bg-red-600 py-4 text-lg text-white hover:bg-red-500`}
-            >
-              Download flyer
-            </button>
-            {notice && <p className="text-sm text-green-400">{notice}</p>}
+              {busy ? "Loading photo…" : "Change photo"}
+              <input
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => onFile(e.currentTarget)}
+              />
+            </label>
           </>
         )}
       </div>
